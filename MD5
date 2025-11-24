@@ -1,0 +1,15 @@
+2a749e8ee4bb6e656a49df1d7573bb7d *DESCRIPTION
+b2889f884f5717166ccc8d6e0bfdb0ca *NAMESPACE
+f811e39ae1bc5b2ee2e6c81f72aca9c5 *R/asgn_func.R
+1a15cf40e43674c689773716bc5ab4ca *R/compare_dmrs.R
+8e3c26848d4a1e9bc2e013ebf11c7d8c *R/data.R
+af3c43bfa5a49fb7c2dc95a5df622f84 *R/mmcmcBayes.R
+6a052d563751b6a5bef0cc14fafb1480 *R/traceplot_asgn.R
+dffeb172b114a285cf764ebf07193b19 *data/cancer_demo.rda
+2ba5dc0480d41cd1c0660233d7221481 *data/normal_demo.rda
+7504e6e1c077e3713e52c457dc09556f *man/asgn_func.Rd
+e1d2683e440073d0751db6ec4627a283 *man/cancer_demo.Rd
+33b8d62f155401bbf64dc21533d6da74 *man/compare_dmrs.Rd
+607128eb5d2ca7bfc8cd01d6db30c018 *man/mmcmcBayes.Rd
+bf22a68351e8db3a85b9223c8c3d92b8 *man/normal_demo.Rd
+b1b121a68d4872dd0c0451bc94224d64 *man/traceplot_asgn.Rd
