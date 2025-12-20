@@ -1,41 +1,41 @@
-#' ASGN Model Parameter Estimation using MCMC
+#' Fit an Alpha-Skewed Generalized Normal (ASGN) Distribution by MCMC
 #'
 #' @description
-#' Estimates parameters (alpha, mu, sigma2) for the ASGN model using Markov Chain Monte Carlo (MCMC) methods.
-#' This function can be used for both cancer and normal groups in the multi-stage DMR detection framework,
-#' and also as a standalone function for fitting skewed and potentially bimodal data.
+#' \code{asgn_func()} fits an alpha-skewed generalized normal (ASGN) distribution
+#' to univariate numeric data using an MCMC algorithm. The ASGN family provides a
+#' flexible parametric model that can accommodate skewness and, for certain
+#' parameter values, bimodal density shapes.
 #'
-#' @param data A matrix or vector containing the mean methylation levels (M-values)
-#' @param priors A list of prior parameters for alpha, mu, and sigma2. If NULL, 
-#'   weakly informative priors are automatically generated from the data.
+#' @details
+#' The input \code{data} may be any univariate numeric sample (vector or a
+#' one-column matrix). In the \code{\link{mmcmcBayes}} workflow, \code{data} is
+#' typically a vector of sample-wise regional mean M-values (one value per sample).
+#' However, \code{asgn_func()} is not specific to DNA methylation and can be used
+#' more generally for fitting skewed or potentially bimodal continuous data.
+#'
+#' @param data A numeric vector or a one-column matrix. In typical use this is a
+#'   vector of sample-wise regional mean M-values (one per sample).
+#' @param priors Optional list of prior hyperparameters. If \code{NULL}, weakly
+#'   informative priors are constructed from the data. If provided, expected
+#'   components are \code{alpha}, \code{mu}, and \code{sigma2}.
 #' @param mcmc A list of MCMC parameters:
 #'   \itemize{
 #'     \item \code{nburn}: Number of burn-in iterations (default: 5000)
 #'     \item \code{niter}: Number of sampling iterations (default: 10000)
 #'     \item \code{thin}: Thinning interval (default: 1)
 #'   }
-#' @param seed Random seed for reproducibility. If NULL, no seed is set.
-#' @param return_mcmc Logical indicating whether to return full MCMC samples 
-#'   for diagnostic purposes (default: FALSE)
-#' @param return_summary Logical indicating whether to return a summary data.frame
-#'   with parameter estimates and 95\% credible intervals (default: FALSE)
-#'
-#' @details
-#' This function implements a Metropolis-Hastings within Gibbs sampler to estimate
-#' the parameters of the ASGN distribution, which can model skewed and potentially
-#' bimodal data. The algorithm updates alpha and mu using Metropolis-Hastings steps 
-#' and sigma2 using inverse Gamma sampling.
-#'
-#' The ASGN (Alpha-skewed generalized normal) distribution is particularly useful for
-#' modeling methylation data that often exhibits skewness and bimodal issue. 
+#' @param seed Optional integer random seed for reproducibility. If \code{NULL},
+#'   no seed is set.
 #'
 #' @return
-#' A list that may contain the following elements:
+#' A list with the following elements:
 #' \itemize{
-#'   \item \code{posteriors}: Vector of posterior means for alpha, mu, and sigma2 (always present)
-#'   \item \code{mcmc_samples}: List containing full MCMC chains for alpha, mu, and sigma2 (only if return_mcmc = TRUE)
-#'   \item \code{summary}: Data.frame containing parameter estimates with 95\% credible intervals (only if return_summary = TRUE)
+#'   \item \code{posteriors}: Vector of posterior means for \code{alpha}, \code{mu}, and \code{sigma2}.
+#'   \item \code{summary}: Data frame containing parameter estimates and 95\% credible intervals
+#'         with columns \code{parameter}, \code{estimate}, \code{lower_ci}, and \code{upper_ci}.
 #' }
+#' If there are fewer than two non-missing observations, a default value
+#' \code{posteriors = c(1, 0, 1)} is returned, and \code{summary} is omitted.
 #'
 #' @examples
 #' \donttest{
@@ -44,7 +44,7 @@
 #' dt <- rgamma(1000, shape = 2, rate = 1)
 #' dt <- as.matrix(dt, ncol=1)
 #'
-#' result <- asgn_func(dt, return_mcmc = TRUE, return_summary = TRUE)
+#' result <- asgn_func(dt)
 #' print(result$summary)
 #' }
 #'
@@ -53,190 +53,179 @@
 #'
 #' @seealso
 #' \code{\link{mmcmcBayes}} for the main DMR detection function,
-#' \code{\link{traceplot_asgn}} for MCMC diagnostic plots
 #' 
 #' @importFrom stats sd var rnorm runif quantile
 #' @importFrom MCMCpack rinvgamma
+#' 
+#' @references
+#' Mahmoudi, E., Jafari, H., & Meshkat, R. (2019).
+#' Alpha-skew generalized normal distribution and its applications.
+#' \emph{Applications and Applied Mathematics: An International Journal (AAM)},
+#' \bold{14}, 784-804.
 #'
 #' @export
 asgn_func <- function(data, 
                       priors = NULL, 
                       mcmc = list(nburn = 5000, niter = 10000, thin = 1), 
-                      seed = NULL,
-                      return_mcmc = FALSE,
-                      return_summary = FALSE) {
+                      seed = NULL) {
   
-  # Ensure MCMCpack is installed
-  if (!requireNamespace("MCMCpack", quietly = TRUE)) {
-    stop("MCMCpack package is required but not installed. Install it using install.packages('MCMCpack')")
+  if (!requireNamespace("MCMCpack", quietly = TRUE)) stop("MCMCpack required.")
+  if (!is.null(seed)) set.seed(seed)
+  
+  # Remove any NA or NaN values before they enter the loop.
+  # This prevents "missing value where TRUE/FALSE needed" errors later.
+  ybar <- as.vector(data)
+  ybar <- ybar[!is.na(ybar) & !is.nan(ybar)]
+  
+  n <- length(ybar)
+  
+  # Safety check: If all data was NA, return NULL or handle gracefully
+  if (n < 2) {
+    return(list(
+      posteriors = c(alpha = 1, mu = 0, sigma2 = 1),
+      note = "Insufficient Data"
+    ))
   }
   
-  # Set seed if provided
-  if (!is.null(seed)) {
-    set.seed(seed)
-  }
-  
-  ybar <- data  # Input is already the mean methylation level
-  
-  # Initialize priors based on Stage 1 (NULL) or previous stage priors
+  # --- 1. Initialize Priors ---
   if (is.null(priors)) {
-    prior_mean_mu <- mean(ybar, na.rm = TRUE)  
-    prior_sd_mu <- sd(ybar, na.rm = TRUE)  
+    mu_pri    <- mean(ybar)
+    sigm      <- var(ybar)  
+    if(is.na(sigm) || sigm == 0) sigm <- 0.01 # Prevent division by zero
+    sigma2_pri <- var(ybar)
+    if(is.na(sigma2_pri) || sigma2_pri == 0) sigma2_pri <- 0.01
     
-    prior_mean_sigma2 <- var(ybar, na.rm = TRUE)  
-    prior_sd_sigma2 <- prior_mean_sigma2 / 2  # Weakly informative
+    alpha_pri <- 1
+    siga      <- 1 
     
-    priors <- list(
-      alpha = 1,  # Default prior for alpha
-      mu = prior_mean_mu,
-      sigma2 = prior_mean_sigma2
-    )
+    As <- (sigma2_pri^2) / (sigma2_pri^2 / 2) + 2
+    Bs <- sigma2_pri * ((sigma2_pri^2) / (sigma2_pri^2 / 2) + 1)
   } else {
-    # If priors are provided (starting Stage 2), compute prior SDs from given priors
-    prior_mean_mu <- priors$mu
-    prior_sd_mu <- sqrt(priors$sigma2)  # Use the provided sigma2 to compute an appropriate SD for mu
+    alpha_pri <- as.numeric(priors$alpha); siga <- 1
+    mu_pri    <- as.numeric(priors$mu); sigm <- as.numeric(priors$sigma2)
+    sigma2_pri <- as.numeric(priors$sigma2)
     
-    prior_mean_sigma2 <- priors$sigma2
-    prior_sd_sigma2 <- prior_mean_sigma2 / 2  # Maintain the same regularization rule
+    As <- (sigma2_pri^2) / (sigma2_pri^2 / 2) + 2
+    Bs <- sigma2_pri * ((sigma2_pri^2) / (sigma2_pri^2 / 2) + 1)
   }
   
-  # Set MCMC parameters
-  nburn <- ifelse(is.null(mcmc$nburn), 5000, mcmc$nburn)
-  niter <- ifelse(is.null(mcmc$niter), 10000, mcmc$niter)
-  thin  <- ifelse(is.null(mcmc$thin), 1, mcmc$thin)
+  # --- 2. MCMC Setup ---
+  nburn <- if (is.null(mcmc$nburn)) 5000 else mcmc$nburn
+  niter <- if (is.null(mcmc$niter)) 10000 else mcmc$niter
+  thin  <- if (is.null(mcmc$thin)) 1 else mcmc$thin
+  total_iter <- nburn + niter * thin
   
-  # Extract priors for this stage
-  alpha_pri <- as.numeric(priors$alpha);siga <- 1
-  mu_pri <- as.numeric(prior_mean_mu);sigm <- (prior_sd_mu)^2
-  sigma2_pri <- as.numeric(prior_mean_sigma2)
-  
-  # Regularized inverse gamma prior
-  As <- (sigma2_pri^2) / (sigma2_pri^2 / 2) + 2  
-  Bs <- sigma2_pri * ((sigma2_pri^2) / (sigma2_pri^2 / 2) + 1)
-  
-  # Initialize MCMC values
   alpha_t <- 1
   mu_t <- mu_pri
   sig_t <- sigma2_pri
   
-  ## MCMC Info
-  total_iter <- nburn + niter * thin  # Total iterations including thinning
-  
-  n <- length(ybar)
-  
-  ## Containers for posterior samples
   alpha_samples <- numeric(niter)
-  mu_samples <- numeric(niter)
-  sig_samples <- numeric(niter)
+  mu_samples    <- numeric(niter)
+  sig_samples   <- numeric(niter)
   
-  ## MCMC Sampling
-  save_index <- 1  # Tracks where to save samples after burn-in
+  # Pre-calculate gamma constants
+  curr_gamma_term <- -n * log(4 * 0.886227 * (alpha_t^2) + 4 * 1.77245)
+  
+  # Initial Likelihood Components
+  term1_t <- sum(log((1 - alpha_t * ybar)^2 + 1))
+  sq_diff_t <- sum((ybar - mu_t)^2)
+  term2_t <- sq_diff_t / (2 * sig_t)
+  log_lik_t <- term1_t - term2_t
+  
+  # --- 3. MCMC Loop ---
+  save_index <- 1
+  
   for (k in 1:total_iter) {
     
-    ## --- Update alpha using Metropolis-Hastings ---
-    alpha_c <- rnorm(1, alpha_t, sd=1)
+    # === UPDATE ALPHA ===
+    alpha_c <- rnorm(1, alpha_t, sd = 1) 
     
-    log_prior_alpha_c <- - (alpha_c - alpha_pri)^2 / (2 * siga)
-    log_prior_alpha_t <- - (alpha_t - alpha_pri)^2 / (2 * siga)
+    term1_c <- sum(log((1 - alpha_c * ybar)^2 + 1))
+    cand_gamma_term <- -n * log(4 * 0.886227 * (alpha_c^2) + 4 * 1.77245)
+    log_lik_c <- term1_c - term2_t
     
-    ## Include the missing term from the full conditional
-    log_gamma_term_c <- -n * log(4 * gamma(3/2) * (alpha_c^2) + 4 * gamma(1/2))
-    log_gamma_term_t <- -n * log(4 * gamma(3/2) * (alpha_t^2) + 4 * gamma(1/2))
+    log_prior_c <- - (alpha_c - alpha_pri)^2 / (2 * siga)
+    log_prior_t <- - (alpha_t - alpha_pri)^2 / (2 * siga)
     
-    log_likelihood_c <- sum(log(((1 - alpha_c * ybar)^2 + 1)) - ((ybar - mu_t)^2) / (2 * sig_t))
-    log_likelihood_t <- sum(log(((1 - alpha_t * ybar)^2 + 1)) - ((ybar - mu_t)^2) / (2 * sig_t))
+    ratio <- (log_prior_c + log_lik_c + cand_gamma_term) - 
+      (log_prior_t + log_lik_t + curr_gamma_term)
     
-    ## Compute the Metropolis-Hastings acceptance ratio
-    log_alpha_ratio <- (log_prior_alpha_c + log_likelihood_c + log_gamma_term_c) - 
-      (log_prior_alpha_t + log_likelihood_t + log_gamma_term_t)
-    
-    if (log(runif(1,0,1)) < log_alpha_ratio) {
+    if (!is.na(ratio) && log(runif(1)) < ratio) {
       alpha_t <- alpha_c
+      term1_t <- term1_c
+      curr_gamma_term <- cand_gamma_term
+      log_lik_t <- log_lik_c
     }
     
-    ## --- Update mu using Metropolis-Hastings ---
-    mu_c <- rnorm(1, mu_t, sd=1)
+    # === UPDATE MU ===
+    mu_c <- rnorm(1, mu_t, sd = 1) 
     
-    log_prior_mu_c <- - (mu_c - mu_pri)^2 / (2 * sigm)
-    log_prior_mu_t <- - (mu_t - mu_pri)^2 / (2 * sigm)
+    sq_diff_c <- sum((ybar - mu_c)^2)
+    term2_c <- sq_diff_c / (2 * sig_t)
+    log_lik_c <- term1_t - term2_c
     
-    log_likelihood_mu_c <- sum(log(((1 - alpha_t * ybar)^2 + 1)) - ((ybar - mu_c)^2) / (2 * sig_t))
-    log_likelihood_mu_t <- sum(log(((1 - alpha_t * ybar)^2 + 1)) - ((ybar - mu_t)^2) / (2 * sig_t))
+    log_prior_c <- - (mu_c - mu_pri)^2 / (2 * sigm)
+    log_prior_t <- - (mu_t - mu_pri)^2 / (2 * sigm)
     
-    log_mu_ratio <- (log_prior_mu_c + log_likelihood_mu_c) - (log_prior_mu_t + log_likelihood_mu_t)
+    ratio <- (log_prior_c + log_lik_c) - (log_prior_t + log_lik_t)
     
-    if (log(runif(1,0,1)) < log_mu_ratio) {
+    if (!is.na(ratio) && log(runif(1)) < ratio) {
       mu_t <- mu_c
+      sq_diff_t <- sq_diff_c
+      term2_t <- term2_c
+      log_lik_t <- log_lik_c
     }
     
-    ## --- Update sigma2 using Inverse Gamma Sampling with Stability Check ---
+    # === UPDATE SIGMA2 ===
     sig_c <- MCMCpack::rinvgamma(1, shape = (sig_t + 2), scale = ((sig_t + 1) * sig_t))
+    if (sig_c < 1e-10) sig_c <- 1e-10
     
-    ## Prevent numerical instability (avoid very small values leading to large variances)
-    if (sig_c < 1e-300) sig_c <- 1e-300  
+    term2_c <- sq_diff_t / (2 * sig_c)
+    log_lik_c <- term1_t - term2_c
     
-    log_prior_sig_c <- -As * log(sig_c) - (Bs / sig_c)
-    log_prior_sig_t <- -As * log(sig_t) - (Bs / sig_t)
+    log_prior_c <- -As * log(sig_c) - (Bs / sig_c)
+    log_prior_t <- -As * log(sig_t) - (Bs / sig_t)
     
-    log_likelihood_sig_c <- sum(log(((1 - alpha_t * ybar)^2 + 1)) - ((ybar - mu_t)^2) / (2 * sig_c))
-    log_likelihood_sig_t <- sum(log(((1 - alpha_t * ybar)^2 + 1)) - ((ybar - mu_t)^2) / (2 * sig_t))
+    ratio <- (log_prior_c + log_lik_c) - (log_prior_t + log_lik_t)
     
-    log_sigma_ratio <- (log_prior_sig_c + log_likelihood_sig_c) - (log_prior_sig_t + log_likelihood_sig_t)
-    
-    if (log(runif(1,0,1)) < log_sigma_ratio) {
+    if (!is.na(ratio) && log(runif(1)) < ratio) {
       sig_t <- sig_c
+      log_lik_t <- log_lik_c
     }
     
-    ## Store posterior samples after burn-in with thinning
     if (k > nburn && (k - nburn) %% thin == 0) {
       alpha_samples[save_index] <- alpha_t
-      mu_samples[save_index] <- mu_t
-      sig_samples[save_index] <- sig_t
+      mu_samples[save_index]    <- mu_t
+      sig_samples[save_index]   <- sig_t
       save_index <- save_index + 1
     }
   }
   
-  ## Compute posterior means for next stage priors
-  alpha_post <- mean(alpha_samples)
-  mu_post <- mean(mu_samples)
-  sig_post <- mean(sig_samples)
-  
-  ## Create the return variables
-  posterior_means <- c(alpha_post, mu_post, sig_post)
-  
-  ## Initialize result list - ALWAYS includes posteriors for mmcmcBayes compatibility
-  result <- list(posteriors = posterior_means)
-  
-  ## Add summary data.frame if requested
-  if (return_summary) {
-    result$summary <- data.frame(
-      parameter = c("alpha", "mu", "sigma2"),
-      estimate = c(alpha_post, mu_post, sig_post),
-      lower_ci = c(
-        quantile(alpha_samples, 0.025),
-        quantile(mu_samples, 0.025),
-        quantile(sig_samples, 0.025)
-      ),
-      upper_ci = c(
-        quantile(alpha_samples, 0.975),
-        quantile(mu_samples, 0.975),
-        quantile(sig_samples, 0.975)
-      ),
-      stringsAsFactors = FALSE
+  # --- 4. Prepare Output ---
+  result <- list(
+    posteriors = c(
+      alpha  = mean(alpha_samples),
+      mu     = mean(mu_samples),
+      sigma2 = mean(sig_samples)
     )
-    
-    # Format for nice printing
-    row.names(result$summary) <- NULL
-  }
+  )
   
-  ## Add MCMC samples if requested
-  if (return_mcmc) {
-    result$mcmc_samples <- list(
-      alpha = alpha_samples,
-      mu = mu_samples, 
-      sigma2 = sig_samples
-    )
-  }
+  result$summary <- data.frame(
+    parameter = c("alpha", "mu", "sigma2"),
+    estimate  = result$posteriors,
+    lower_ci  = c(
+      stats::quantile(alpha_samples, 0.025),
+      stats::quantile(mu_samples, 0.025),
+      stats::quantile(sig_samples, 0.025)
+    ),
+    upper_ci  = c(
+      stats::quantile(alpha_samples, 0.975),
+      stats::quantile(mu_samples, 0.975),
+      stats::quantile(sig_samples, 0.975)
+    ),
+    stringsAsFactors = FALSE
+  )
+  row.names(result$summary) <- NULL
   
   return(result)
 }

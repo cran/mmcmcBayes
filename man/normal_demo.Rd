@@ -8,7 +8,8 @@
 A data frame with CpG sites and methylation values.
 }
 \source{
-The first 5000 CpG sites of Chromosome 6 of 450K dataset.
+Derived from the first 5000 CpG sites of Chromosome 6 of the 450K dataset  
+(processed and reduced for example use only).
 }
 \usage{
 normal_demo

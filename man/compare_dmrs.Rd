@@ -8,31 +8,55 @@ compare_dmrs(rst1, rst2)
 }
 \arguments{
 \item{rst1}{A data frame containing the first set of DMR results. Must contain
-columns: `Chromosome`, `Start_CpG`, and `End_CpG`.}
+at least the columns \code{Chromosome}, \code{Start_CpG}, and \code{End_CpG}.}
 
-\item{rst2}{A data frame containing the second set of DMR results. Must contain
-columns: `Chromosome`, `Start_CpG`, and `End_CpG`.}
+\item{rst2}{A data frame containing the second set of DMR results, in the same
+format as \code{rst1}. The \code{Chromosome} values must be comparable to
+those in \code{rst1} (e.g., both using \code{"chr6"} or both using \code{"6"}).}
 }
 \value{
-A data frame with the following columns:
-\item{Chromosome}{Chromosome name of the overlapping region}
-\item{Start_CpG_Method1}{Start CpG site from the first method}
-\item{End_CpG_Method1}{End CpG site from the first method}
-\item{Start_CpG_Method2}{Start CpG site from the second method}
-\item{End_CpG_Method2}{End CpG site from the second method}
-\item{Overlap_Percentage}{Percentage of overlap}
+A data frame with one row per overlapping pair of regions and the columns:
+\itemize{
+  \item \code{Chromosome}: chromosome name of the overlapping regions.
+  \item \code{Start_CpG_Method1}: start CpG ID from \code{rst1}.
+  \item \code{End_CpG_Method1}: end CpG ID from \code{rst1}.
+  \item \code{Start_CpG_Method2}: start CpG ID from \code{rst2}.
+  \item \code{End_CpG_Method2}: end CpG ID from \code{rst2}.
+  \item \code{Overlap_Percentage}: overlap percentage relative to the larger
+        of the two regions (in CpG index units), rounded to two decimals.
+}
 
-Returns NULL if no overlaps are found.
+Returns \code{NULL} if no overlaps are found or if, after cleaning, one of
+the inputs has no usable rows.
 }
 \description{
-Identifies and analyzes overlapping regions between two sets of differentially 
-methylated regions (DMRs) detected by different methods.
-Computes overlap percentages to assess consistency between detection approaches.
+\code{compare_dmrs()} identifies overlapping regions between two sets of
+differentially methylated regions (DMRs), typically obtained from two
+different detection methods. It reports pairwise overlaps and a simple
+overlap percentage that can be used to assess consistency between methods.
 }
 \details{
-This function performs comparison of genomic regions between two DMR detection
-results. It identifies both partial and complete overlaps between regions and 
-calculates overlap percentage by total region size.
+This function compares genomic regions between two DMR result objects. For each
+region in \code{rst1}, it searches for regions in \code{rst2} on the same
+chromosome that have any overlap in CpG index range (partial or complete).
+
+CpG identifiers in \code{Start_CpG} and \code{End_CpG} are assumed to contain
+an embedded numeric component that reflects their ordering along the genome
+(e.g., \code{"cg00017002"}). Internally, these IDs are converted to numeric
+values by stripping non-digit characters; rows for which this conversion fails
+are removed before comparison.
+
+For each overlapping pair of regions, the function computes
+\itemize{
+  \item the size of the overlapping segment (in CpG index units), and
+  \item an overlap percentage, defined as
+    \deqn{\text{overlap\_size} / \max(\text{length\_method1}, \text{length\_method2}) \times 100,}
+    where \code{length_method1} and \code{length_method2} are the lengths of the
+    two regions in CpG index units.
+}
+
+The overlap percentage is therefore symmetric in the two methods and can be
+interpreted as “how much of the larger region is covered by the overlap.”
 }
 \examples{
 \donttest{

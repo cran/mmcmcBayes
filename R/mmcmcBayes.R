@@ -1,393 +1,232 @@
 #' Multi-stage MCMC Bayesian Method for DMR Detection
 #'
 #' @description
-#' This function implements a multi-stage MCMC Bayesian method for detecting differentially methylated regions (DMRs)
-#' between cancer and normal groups. It uses the ASGN model for parameter estimation and provides both Bayes Factor
-#' and p-value based testing.
-#'
-#' @param cancer_data A matrix of methylation data for the cancer group (rows: regions, columns: samples)
-#' @param normal_data A matrix of methylation data for the normal group (rows: regions, columns: samples)
-#' @param stage The starting stage for multi-stage analysis (default: 1)
-#' @param max_stages Maximum number of stages (default: 3)
-#' @param num_splits Number of splits for the data in each stage (default: 10)
-#' @param test Type of test to use: "BF" for Bayes Factor, "pvalue" for p-value (default: "BF")
-#' @param mcmc A list of MCMC parameters (default: NULL, uses function defaults)
-#' @param priors_cancer Prior parameters for the cancer group (default: NULL, uses function defaults)
-#' @param priors_normal Prior parameters for the normal group (default: NULL, uses function defaults)
-#' @param bf_thresholds Bayes Factor thresholds for each stage (default: NULL, uses function defaults)
-#' @param pvalue_thresholds p-value thresholds for each stage (default: NULL, uses function defaults)
-#' @param return_mcmc Logical indicating whether to return MCMC samples for diagnostic purposes (default: FALSE)
+#' This function implements a multistage MCMC Bayesian method for detecting differentially methylated 
+#' regions (DMRs) between two groups (typically cancer and normal). The method operates on methylation
+#' measurements on the M-values. 
+#'  
+#' For each candidate region and for each group, the function summarizes the region at the sample level
+#' by averaging M-values across CpG sites within the region. These sample-wise means are using an alpha-skewed
+#' generalized normal (ASGN) distribution. A Bayes factor (BF) comparing the two groups is then used within
+#' a multistage region-splitting scheme to identify the DMRs.  
 #'
 #' @details
-#' This function implements a multistage MCMC Bayesian approach for
-#' DMR detection. It recursively splits genomic regions and applies Bayesian
-#' testing. This function supports both Bayes Factor and Anderson-Darling tests
-#' for significance assessment. The algorithm begins by analyzing entire chromosomal
-#' regions, then recursively splits significant regions into smaller sub-regions
-#' for analysis, stopping when either maximum stages reached or no significant 
-#' differences are detected. 
+#' The inputs \code{cancer_data} and \code{normal_data} must have the same
+#' set of CpG sites in the same order. Each row corresponds to a CpG site,
+#' and the first two columns are required to be:
+#' \itemize{
+#'   \item \code{CpG_ID}: character CpG identifier.
+#'   \item \code{Chromosome}: chromosome label (integer or character).
+#' }
+#' All remaining columns are assumed to be numeric M-values for individual
+#' samples in the respective group (e.g., \code{"M_sample1"}, \code{"M_sample2"}, \dots).
+#' 
+#' For each group, a sample wise mean M-values are computed and passed to
+#' \code{\link{asgn_func}} to obtain posterior mean of the ASGN parameters.
+#' A Bayes factor (BF) comparing the two groups is then computed for the
+#' current region. If the BF exceeds a stage-specific threshold, the region
+#' is either accepted as a DMR (at the final stage) or split into subregions
+#' and analyzed at the next stage. This continues until either
+#' \code{max_stages} is reached or no subregion passes the BF thresholds.
+#' 
+#' The values used in the examples are intentionally small to ensure fast
+#' execution and are not intended as recommended settings for real analyses.
+#' 
+#' @param cancer_data A data frame of methylation data for the cancer group.
+#'   Rows correspond to CpG sites and columns to variables. The first two
+#'   columns must be \code{CpG_ID} and \code{Chromosome}, and the remaining
+#'   columns must be numeric M-values for cancer samples.
+#' @param normal_data A data frame of methylation data for the normal group
+#'   in the same format and CpG ordering as \code{cancer_data}.
+#' @param stage Integer indicating the starting stage for the multistage
+#'   analysis. Usually left at the default \code{stage = 1}.
+#' @param max_stages Integer giving the maximum number of stages in the
+#'   splitting procedure (default \code{3}). Larger values allow deeper
+#'   splitting of regions at the cost of additional computation.
+#' @param num_splits Integer giving the number of subregions created when a region
+#'   is split at each stage (default \code{50}). Increasing \code{num_splits}
+#'   typically improves sensitivity but increases computation time.
+#' @param mcmc A list of MCMC control parameters passed to
+#'   \code{\link{asgn_func}}. Expected components are
+#'   \code{nburn} (burn-in iterations),
+#'   \code{niter} (total iterations), and
+#'   \code{thin} (thinning interval).
+#'   If \code{NULL}, default values
+#'   \code{list(nburn = 5000, niter = 10000, thin = 1)} are used.
+#' @param priors_cancer Optional list of prior hyperparameters for the ASGN
+#'   model in the cancer group, passed to \code{\link{asgn_func}}. If
+#'   \code{NULL}, default priors from \code{\link{asgn_func}} are used.
+#' @param priors_normal Optional list of prior hyperparameters for the ASGN
+#'   model in the normal group, passed to \code{\link{asgn_func}}. If
+#'   \code{NULL}, default priors from \code{\link{asgn_func}} are used.
+#' @param bf_thresholds Numeric vector of Bayes factor thresholds, one for
+#'   each stage (e.g., \code{c(0.5, 0.8, 1.05)}). If the length of
+#'   \code{bf_thresholds} is shorter than \code{max_stages}, the last value
+#'   is recycled so that each stage has an associated threshold. If
+#'   \code{NULL}, default thresholds \code{c(0.5, 0.8, 1.05)} are used.
+#'   
+#' @return 
+#'  A data frame with one row per detected DMR and the following columns:
+#' \itemize{
+#'   \item \code{Chromosome}: chromosome label.
+#'   \item \code{Start_CpG}: CpG ID where the region starts.
+#'   \item \code{End_CpG}: CpG ID where the region ends.
+#'   \item \code{CpG_Count}: number of CpG sites in the region.
+#'   \item \code{Decision_Value}: final Bayes factor for the region.
+#'   \item \code{Stage}: stage at which the region was detected.
+#' }
+#' If no regions pass the BF thresholds, \code{NULL} is returned.
+#' 
 #'
-#' @return A list containing DMR detection results and, if requested, MCMC samples.
-#'
-#' Returns NULL if no significant DMRs are detected.
-#'
-#' @examples  
+#' @examples
 #' \donttest{
 #' # Load the datasets
 #' data(cancer_demo)
 #' data(normal_demo)
 #'
-#' priors=list(alpha = 1,mu = 1,sigma2 = 1)
-#' 
-#' mcmc = list(nburn = 5000, niter = 10000, thin = 5) 
-#' 
+#' mcmc <- list(nburn = 1000, niter = 2000, thin = 1)
+#'
 #' set.seed(2021)
-#' rst <- mmcmcBayes(cancer_demo, normal_demo, 
-#'                  stage = 1,max_stages = 2,num_splits = 5,
-#'                  test = "BF", priors_cancer = NULL, priors_normal = NULL,
-#'                  bf_thresholds = list(stage1 = 10, stage2 = 10.3, stage3 = 10.3),
-#'                  return_mcmc = TRUE)
-#' print(rst$dmrs)
+#'
+#' rst <- mmcmcBayes(cancer_demo, normal_demo,
+#'                  stage = 1,
+#'                  max_stages = 2,
+#'                  num_splits = 5,
+#'                  mcmc = mcmc,
+#'                  priors_cancer = NULL,
+#'                  priors_normal = NULL,
+#'                  bf_thresholds = c(0.5, 0.8, 1.05))
+#'
+#' print(rst)
+#' 
 #' }
 #'
-#' @author 
-#' Zhexuan Yang, Duchwan Ryu, and Feng Luan
-#' 
-#' @seealso
-#' Helper functions in this package:
-#' \code{\link{asgn_func}} for parameter estimation,
-#' \code{\link{traceplot_asgn}} for MCMC diagnostics,
-#' \code{\link{compare_dmrs}} for result comparison
+#' @author Zhexuan Yang, Duchwan Ryu, and Feng Luan
 #'
+#' @seealso
+#' \code{\link{asgn_func}} for ASGN parameter estimation,
+#' \code{\link{plot_dmr_region}} for visualizing individual DMR profiles,
+#' \code{\link{summarize_dmrs}} for summarizing detected regions,
+#' \code{\link{compare_dmrs}} for comparing DMR sets.
+#' 
+#' @importFrom utils tail
+#' 
 #' @export
 mmcmcBayes <- function(cancer_data, normal_data,
                        stage = 1, max_stages = 3,
-                       num_splits = 10, 
-                       test = "BF", 
-                       mcmc = NULL, 
-                       priors_cancer = NULL, 
-                       priors_normal = NULL, 
-                       bf_thresholds = NULL, 
-                       pvalue_thresholds = NULL,
-                       return_mcmc = FALSE) { 
-  # Input validation
-  if (!is.data.frame(cancer_data) || !is.data.frame(normal_data)) {
-    stop("Both cancer_data and normal_data must be data frames")
-  }
+                       num_splits = 50,
+                       mcmc = NULL,
+                       priors_cancer = NULL,
+                       priors_normal = NULL,
+                       bf_thresholds = c(0.5, 0.8, 1.05)) {
   
-  required_cols <- c("CpG_ID", "Chromosome")
-  if (!all(required_cols %in% colnames(cancer_data)) ||
-      !all(required_cols %in% colnames(normal_data))) {
-    stop("Both datasets must contain 'CpG_ID' and 'Chromosome' columns")
-  }
-  
-  if (stage < 1 || stage > max_stages) {
-    stop("Invalid stage parameter. Must be between 1 and max_stages")
-  }
-  
-  if (!test %in% c("BF", "AD")) {
-    stop("Test parameter must be either 'BF' or 'AD'")
-  }
-  
-  ####### Compute Mean Methylation #######
-  calMean <- function(data) {
-    data <- as.data.frame(data)
-    required_cols <- c("CpG_ID", "Chromosome")
-    
-    if (!all(required_cols %in% colnames(data))) {
-      stop("Missing metadata columns in methylation data")
-    }
-    
-    data_numeric <- data[, !(colnames(data) %in% required_cols), drop = FALSE]
-    if (ncol(data_numeric) == 0) {
-      stop("No methylation data columns found")
-    }
-    
-    mean_meth <- colMeans(data_numeric, na.rm = TRUE)
-    return(matrix(mean_meth, ncol = 1))
-  }
-  
-  ####### Compute ASGN Density #######
-  asgn_density <- function(x, alpha, mu, sigma2) {
-    # Input validation
-    if (sigma2 <= 0) {
-      stop("sigma2 must be positive")
-    }
-    
-    numer <- sqrt(2) * ((1 - alpha * x)^2 + 1)
-    denom <- 4 * gamma(3/2) * (alpha^2) + 4 * gamma(1/2)
-    e <- exp(-((x - mu)^2) / (2 * sigma2))
-    return((numer / denom) * e)
-  }
-  
-  ####### Compute Bayes Factor #######
-  calBF <- function(ybar_cancer, ybar_normal, posterior_cancer, posterior_normal) {
-    # Input validation
-    if (length(posterior_cancer) != 3 || length(posterior_normal) != 3) {
-      stop("Posterior parameters must have length 3")
-    }
-    
-    likelihood_cancer <- sapply(ybar_cancer, asgn_density, 
-                                alpha = posterior_cancer[1], 
-                                mu = posterior_cancer[2], 
-                                sigma2 = posterior_cancer[3])
-    
-    likelihood_normal <- sapply(ybar_normal, asgn_density, 
-                                alpha = posterior_normal[1], 
-                                mu = posterior_normal[2], 
-                                sigma2 = posterior_normal[3])
-    
-    # Avoid division by zero
-    if (sum(likelihood_normal) == 0) {
-      return(Inf)
-    }
-    
-    BF <- sum(likelihood_cancer) / sum(likelihood_normal)
-    return(BF)
-  }
-  
-  ####### Compute Anderson-Darling Test #######
-  calAD <- function(ybar_cancer, ybar_normal, posterior_cancer, posterior_normal) {
-    if (!requireNamespace("kSamples", quietly = TRUE)) {
-      stop("The 'kSamples' package is required but not installed. Install it using install.packages('kSamples')")
-    }
-    
-    density_cancer <- sapply(ybar_cancer, asgn_density, 
-                             alpha = posterior_cancer[1], 
-                             mu = posterior_cancer[2], 
-                             sigma2 = posterior_cancer[3])
-    
-    density_normal <- sapply(ybar_normal, asgn_density, 
-                             alpha = posterior_normal[1], 
-                             mu = posterior_normal[2], 
-                             sigma2 = posterior_normal[3])
-    
-    ad_test_result <- kSamples::ad.test(density_cancer, density_normal)
-    p_value <- ad_test_result$ad[2, 3]
-    
-    return(p_value)
-  }
-  
-  ####### Main Function Logic #######
-  
-  # Set default parameters
-  if (is.null(mcmc)) {
-    mcmc <- list(nburn = 5000, niter = 10000, thin = 1)  
-  }
-  
-  # Set default thresholds with proper length checking
-  if (is.null(bf_thresholds)) {
-    bf_thresholds <- c(10, 15, 20)
-  }
-  
-  if (is.null(pvalue_thresholds)) {
-    pvalue_thresholds <- c(1e-4, 1e-6, 1e-8)
-  }
-  
-  # Ensure thresholds have proper length
+  # --- 1. Validation & Setup ---
+  if (!is.data.frame(cancer_data) || !is.data.frame(normal_data)) stop("Data must be data frames")
+  if (is.null(mcmc)) mcmc <- list(nburn = 5000, niter = 10000, thin = 1)
+  if (is.null(bf_thresholds)) bf_thresholds <- c(0.5, 0.8, 1.05)
   if (length(bf_thresholds) < max_stages) {
-    bf_thresholds <- c(bf_thresholds, 
-                       rep(bf_thresholds[length(bf_thresholds)], 
-                           max_stages - length(bf_thresholds)))
-  }
-  
-  if (length(pvalue_thresholds) < max_stages) {
-    pvalue_thresholds <- c(pvalue_thresholds, 
-                           rep(pvalue_thresholds[length(pvalue_thresholds)], 
-                               max_stages - length(pvalue_thresholds)))
+    bf_thresholds <- c(bf_thresholds, rep(tail(bf_thresholds, 1), max_stages - length(bf_thresholds)))
   }
   
   total_cpgs <- nrow(cancer_data)
-  if (total_cpgs == 0) {
-    return(NULL)
+  if (total_cpgs == 0) return(NULL)
+  
+  # --- 2. Calculate Means ---
+  ybar_cancer <- .cal_mean(cancer_data)
+  ybar_normal <- .cal_mean(normal_data)
+  
+  if (is.null(ybar_cancer) || is.null(ybar_normal)) return(NULL)
+  
+  # --- 3. Run ASGN ---
+  posterior_cancer <- tryCatch(asgn_func(ybar_cancer, priors_cancer, mcmc), error=function(e) NULL)
+  posterior_normal <- tryCatch(asgn_func(ybar_normal, priors_normal, mcmc), error=function(e) NULL)
+  
+  if (is.null(posterior_cancer) || is.null(posterior_normal)) return(NULL)
+  
+  # --- 4. Calculate BF ---
+  BF <- .cal_bf(ybar_cancer, ybar_normal, posterior_cancer$posteriors, posterior_normal$posteriors)
+  
+  # FAIL-SAFE: If BF is NA, treat as 0 (Not Significant) to prevent crash
+  if (is.na(BF) || is.nan(BF)) {
+    BF <- 0 
   }
   
-  ybar_cancer <- tryCatch(
-    calMean(cancer_data),
-    error = function(e) {
-      return(NULL)
-    }
-  )
+  threshold <- bf_thresholds[stage]
+  is_significant <- (BF >= threshold)
   
-  ybar_normal <- tryCatch(
-    calMean(normal_data),
-    error = function(e) {
-      return(NULL)
-    }
-  )
-  
-  if (is.null(ybar_cancer) || is.null(ybar_normal)) {
-    return(NULL)
-  }
-  
-  ####### Run ASGN Function for Both Groups #######
-  # MODIFIED: Store full MCMC output if requested
-  posterior_cancer <- tryCatch(
-    asgn_func(ybar_cancer, priors_cancer, mcmc, return_mcmc = return_mcmc),
-    error = function(e) {
-      return(NULL)
-    }
-  )
-  
-  posterior_normal <- tryCatch(
-    asgn_func(ybar_normal, priors_normal, mcmc, return_mcmc = return_mcmc),
-    error = function(e) {
-      return(NULL)
-    }
-  )
-  
-  if (is.null(posterior_cancer) || is.null(posterior_normal)) {
-    return(NULL)
-  }
-  
-  ####### Select Statistical Test #######
-  decision_value <- NULL
-  decision_criteria <- FALSE
-  
-  if (test == "BF") {
-    BF <- tryCatch(
-      calBF(ybar_cancer, ybar_normal, posterior_cancer$posteriors, posterior_normal$posteriors),
-      error = function(e) {
-        return(NA)
-      }
-    )
-    
-    if (is.na(BF)) {
-      return(NULL)
-    }
-    
-    threshold <- bf_thresholds[stage]
-    decision_value <- BF
-    decision_criteria <- (BF >= threshold)
-    
-  } else if (test == "AD") {
-    p_val <- tryCatch(
-      calAD(ybar_cancer, ybar_normal, posterior_cancer$posteriors, posterior_normal$posteriors),
-      error = function(e) {
-        return(NA)
-      }
-    )
-    
-    if (is.na(p_val)) {
-      return(NULL)
-    }
-    
-    threshold <- pvalue_thresholds[stage]
-    decision_value <- p_val
-    decision_criteria <- (p_val < threshold)
-  }
-  
-  ####### Stopping Condition #######
-  if (stage == max_stages || !decision_criteria) {
-    if (decision_criteria) {
+  # --- 5. Decision Logic ---
+  if (stage == max_stages || !is_significant) {
+    if (is_significant) {
       detected_DMR <- data.frame(
-        Chromosome = cancer_data$Chromosome[1],
-        Start_CpG = cancer_data$CpG_ID[1],
-        End_CpG = cancer_data$CpG_ID[nrow(cancer_data)],
-        CpG_Count = total_cpgs,
-        Decision_Value = decision_value,
-        Stage = stage,
+        Chromosome     = cancer_data$Chromosome[1],
+        Start_CpG      = cancer_data$CpG_ID[1],
+        End_CpG        = cancer_data$CpG_ID[nrow(cancer_data)],
+        CpG_Count      = total_cpgs,
+        Decision_Value = BF,
+        Stage          = stage,
         stringsAsFactors = FALSE
       )
-      
-      # MODIFIED: Return MCMC samples if requested
-      if (return_mcmc) {
-        return(list(
-          dmr = detected_DMR,
-          mcmc_samples = list(
-            cancer = posterior_cancer$mcmc_samples,
-            normal = posterior_normal$mcmc_samples
-          )
-        ))
-      } else {
-        return(detected_DMR)
-      }
+      return(detected_DMR)
     } else {
       return(NULL)
     }
   }
   
-  ####### Split Data Into Sub-Segments #######
-  # Ensure we don't split into more segments than available CpGs
+  
+  # --- 6. Recursion ---
   actual_splits <- min(num_splits, total_cpgs)
+  split_indices <- split(seq_len(total_cpgs), cut(seq_len(total_cpgs), breaks = actual_splits, labels = FALSE))
   
-  # Create split indices
-  split_indices <- split(seq_len(total_cpgs), 
-                         cut(seq_len(total_cpgs), 
-                             breaks = actual_splits, 
-                             labels = FALSE))
+  new_priors_cancer <- list(alpha=posterior_cancer$posteriors[1], mu=posterior_cancer$posteriors[2], sigma2=posterior_cancer$posteriors[3])
+  new_priors_normal <- list(alpha=posterior_normal$posteriors[1], mu=posterior_normal$posteriors[2], sigma2=posterior_normal$posteriors[3])
   
-  cancer_sub_segments <- lapply(split_indices, function(idx) {
-    cancer_data[idx, , drop = FALSE]
+  child_results <- lapply(split_indices, function(idx) {
+    mmcmcBayes(
+      cancer_data[idx, , drop = FALSE],
+      normal_data[idx, , drop = FALSE],
+      stage         = stage + 1,
+      max_stages    = max_stages,
+      num_splits    = num_splits,
+      mcmc          = mcmc,
+      priors_cancer = new_priors_cancer,
+      priors_normal = new_priors_normal,
+      bf_thresholds = bf_thresholds
+    )
   })
   
-  normal_sub_segments <- lapply(split_indices, function(idx) {
-    normal_data[idx, , drop = FALSE]
-  })
+  valid_results <- Filter(Negate(is.null), child_results)
+  if (length(valid_results) == 0) return(NULL)
   
-  ####### Process Each Sub-Segment with Updated Priors #######
-  results <- list()
-  mcmc_results <- list()  # NEW: Store MCMC results for sub-segments
+  final_dmrs <- do.call(rbind, valid_results)
+  return(final_dmrs)
+}
+
+# --- Internal Helpers ---
+.cal_mean <- function(data) {
+  req <- c("CpG_ID", "Chromosome")
+  if (!all(req %in% colnames(data))) return(NULL)
+  data_numeric <- data[, !colnames(data) %in% req, drop = FALSE]
+  if (ncol(data_numeric) == 0) return(NULL)
   
-  for (i in seq_along(cancer_sub_segments)) {
-    new_priors_cancer <- list(
-      alpha = posterior_cancer$posteriors[1],
-      mu = posterior_cancer$posteriors[2],
-      sigma2 = posterior_cancer$posteriors[3]
-    )
-    
-    new_priors_normal <- list(
-      alpha = posterior_normal$posteriors[1],
-      mu = posterior_normal$posteriors[2],
-      sigma2 = posterior_normal$posteriors[3]
-    )
-    
-    segment_result <- mmcmcBayes(
-      cancer_sub_segments[[i]], 
-      normal_sub_segments[[i]], 
-      stage = stage + 1, 
-      max_stages = max_stages, 
-      num_splits = num_splits, 
-      test = test, 
-      mcmc = mcmc, 
-      priors_cancer = new_priors_cancer, 
-      priors_normal = new_priors_normal, 
-      bf_thresholds = bf_thresholds, 
-      pvalue_thresholds = pvalue_thresholds,
-      return_mcmc = return_mcmc  # NEW: Pass the parameter
-    )
-    
-    if (!is.null(segment_result)) {
-      # MODIFIED: Handle both regular and MCMC-enabled returns
-      if (return_mcmc && is.list(segment_result) && "dmr" %in% names(segment_result)) {
-        results[[length(results) + 1]] <- segment_result$dmr
-        mcmc_results[[length(mcmc_results) + 1]] <- segment_result$mcmc_samples
-      } else {
-        results[[length(results) + 1]] <- segment_result
-      }
-    }
-  }
-  
-  if (length(results) == 0) {
-    return(NULL)
-  }
-  
-  # Combine all results
-  final_dmrs <- do.call(rbind, results)
-  
-  # MODIFIED: Return structure depends on whether MCMC samples are requested
-  if (return_mcmc) {
-    return(list(
-      dmrs = final_dmrs,
-      mcmc_samples = list(
-        current_stage = list(
-          cancer = posterior_cancer$mcmc_samples,
-          normal = posterior_normal$mcmc_samples
-        ),
-        sub_segments = mcmc_results
-      )
-    ))
-  } else {
-    return(final_dmrs)
-  }
+  mean_meth <- colMeans(data_numeric, na.rm = TRUE)
+  mean_meth[is.nan(mean_meth)] <- NA 
+  return(matrix(mean_meth, ncol = 1))
+}
+
+.asgn_density <- function(x, alpha, mu, sigma2) {
+  if (sigma2 <= 0) return(rep(0, length(x)))
+  const_denom <- 4 * 0.886227 * (alpha^2) + 4 * 1.77245
+  numer <- sqrt(2) * ((1 - alpha * x)^2 + 1)
+  e_term <- exp(-((x - mu)^2) / (2 * sigma2))
+  return((numer / const_denom) * e_term)
+}
+
+.cal_bf <- function(ybar_cancer, ybar_normal, post_c, post_n) {
+  lik_cancer <- sapply(ybar_cancer, .asgn_density, alpha = post_c[1], mu = post_c[2], sigma2 = post_c[3])
+  lik_normal <- sapply(ybar_normal, .asgn_density, alpha = post_n[1], mu = post_n[2], sigma2 = post_n[3])
+  sum_c <- sum(lik_cancer, na.rm = TRUE)
+  sum_n <- sum(lik_normal, na.rm = TRUE)
+  if (sum_n == 0 && sum_c == 0) return(0) 
+  if (sum_n == 0) return(Inf)
+  return(sum_c / sum_n)
 }

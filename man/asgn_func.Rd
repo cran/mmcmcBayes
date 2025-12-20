@@ -2,22 +2,22 @@
 % Please edit documentation in R/asgn_func.R
 \name{asgn_func}
 \alias{asgn_func}
-\title{ASGN Model Parameter Estimation using MCMC}
+\title{Fit an Alpha-Skewed Generalized Normal (ASGN) Distribution by MCMC}
 \usage{
 asgn_func(
   data,
   priors = NULL,
   mcmc = list(nburn = 5000, niter = 10000, thin = 1),
-  seed = NULL,
-  return_mcmc = FALSE,
-  return_summary = FALSE
+  seed = NULL
 )
 }
 \arguments{
-\item{data}{A matrix or vector containing the mean methylation levels (M-values)}
+\item{data}{A numeric vector or a one-column matrix. In typical use this is a
+vector of sample-wise regional mean M-values (one per sample).}
 
-\item{priors}{A list of prior parameters for alpha, mu, and sigma2. If NULL, 
-weakly informative priors are automatically generated from the data.}
+\item{priors}{Optional list of prior hyperparameters. If \code{NULL}, weakly
+informative priors are constructed from the data. If provided, expected
+components are \code{alpha}, \code{mu}, and \code{sigma2}.}
 
 \item{mcmc}{A list of MCMC parameters:
 \itemize{
@@ -26,35 +26,31 @@ weakly informative priors are automatically generated from the data.}
   \item \code{thin}: Thinning interval (default: 1)
 }}
 
-\item{seed}{Random seed for reproducibility. If NULL, no seed is set.}
-
-\item{return_mcmc}{Logical indicating whether to return full MCMC samples 
-for diagnostic purposes (default: FALSE)}
-
-\item{return_summary}{Logical indicating whether to return a summary data.frame
-with parameter estimates and 95\% credible intervals (default: FALSE)}
+\item{seed}{Optional integer random seed for reproducibility. If \code{NULL},
+no seed is set.}
 }
 \value{
-A list that may contain the following elements:
+A list with the following elements:
 \itemize{
-  \item \code{posteriors}: Vector of posterior means for alpha, mu, and sigma2 (always present)
-  \item \code{mcmc_samples}: List containing full MCMC chains for alpha, mu, and sigma2 (only if return_mcmc = TRUE)
-  \item \code{summary}: Data.frame containing parameter estimates with 95\% credible intervals (only if return_summary = TRUE)
+  \item \code{posteriors}: Vector of posterior means for \code{alpha}, \code{mu}, and \code{sigma2}.
+  \item \code{summary}: Data frame containing parameter estimates and 95\% credible intervals
+        with columns \code{parameter}, \code{estimate}, \code{lower_ci}, and \code{upper_ci}.
 }
+If there are fewer than two non-missing observations, a default value
+\code{posteriors = c(1, 0, 1)} is returned, and \code{summary} is omitted.
 }
 \description{
-Estimates parameters (alpha, mu, sigma2) for the ASGN model using Markov Chain Monte Carlo (MCMC) methods.
-This function can be used for both cancer and normal groups in the multi-stage DMR detection framework,
-and also as a standalone function for fitting skewed and potentially bimodal data.
+\code{asgn_func()} fits an alpha-skewed generalized normal (ASGN) distribution
+to univariate numeric data using an MCMC algorithm. The ASGN family provides a
+flexible parametric model that can accommodate skewness and, for certain
+parameter values, bimodal density shapes.
 }
 \details{
-This function implements a Metropolis-Hastings within Gibbs sampler to estimate
-the parameters of the ASGN distribution, which can model skewed and potentially
-bimodal data. The algorithm updates alpha and mu using Metropolis-Hastings steps 
-and sigma2 using inverse Gamma sampling.
-
-The ASGN (Alpha-skewed generalized normal) distribution is particularly useful for
-modeling methylation data that often exhibits skewness and bimodal issue.
+The input \code{data} may be any univariate numeric sample (vector or a
+one-column matrix). In the \code{\link{mmcmcBayes}} workflow, \code{data} is
+typically a vector of sample-wise regional mean M-values (one value per sample).
+However, \code{asgn_func()} is not specific to DNA methylation and can be used
+more generally for fitting skewed or potentially bimodal continuous data.
 }
 \examples{
 \donttest{
@@ -63,14 +59,19 @@ set.seed(2021)
 dt <- rgamma(1000, shape = 2, rate = 1)
 dt <- as.matrix(dt, ncol=1)
 
-result <- asgn_func(dt, return_mcmc = TRUE, return_summary = TRUE)
+result <- asgn_func(dt)
 print(result$summary)
 }
 
 }
+\references{
+Mahmoudi, E., Jafari, H., & Meshkat, R. (2019).
+Alpha-skew generalized normal distribution and its applications.
+\emph{Applications and Applied Mathematics: An International Journal (AAM)},
+\bold{14}, 784-804.
+}
 \seealso{
 \code{\link{mmcmcBayes}} for the main DMR detection function,
-\code{\link{traceplot_asgn}} for MCMC diagnostic plots
 }
 \author{
 Zhexuan Yang, Duchwan Ryu, and Feng Luan

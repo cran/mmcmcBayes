@@ -1,0 +1,19 @@
+bibentry(
+  bibtype = "Article",
+  title = "Alpha-skew generalized normal distribution and its applications",
+  author = c(
+    person("Eisa", "Mahmoudi"),
+    person("Hamideh", "Jafari"),
+    person("RahmatSadat", "Meshkat")
+  ),
+  journal = "Applications and Applied Mathematics: An International Journal (AAM)",
+  year = "2019",
+  volume = "14",
+  pages = "784-804",
+  textVersion = paste(
+    "Mahmoudi, E., Jafari, H., and Meshkat, R. (2019).",
+    "Alpha-skew generalized normal distribution and its applications.",
+    "Applications and Applied Mathematics: An International Journal (AAM),",
+    "14, 784-804."
+  )
+)
